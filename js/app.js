@@ -558,13 +558,17 @@ function renderRacion() {
     const msg = r.motivo === 'aun-no-siembra'
       ? 'La fecha de siembra todavía no llega. Usa ▶ para ver los días del proyecto.'
       : 'El proyecto ya superó los días proyectados. Usa ◀ para ver días anteriores.';
-    cont.innerHTML = nav + `<div class="aviso">${msg}</div>`;
+    // Ciclo terminado: la gráfica sigue siendo útil para revisar cómo fue.
+    const conGrafica = r.motivo === 'proyecto-finalizado' && biosConPeso(laguna).length > 0;
+    cont.innerHTML = (conGrafica ? graficaCrecimientoHTML(laguna, r.diaCultivo) : '') + nav + `<div class="aviso">${msg}</div>`;
+    if (conGrafica) dibujarGrafica();
     return;
   }
 
   const suf = esHoy ? 'HOY' : `Día ${r.diaCultivo}`;
   const etConsumo = (r.consumoPct === 100) ? '' : ` · al ${r.consumoPct}%`;
-  cont.innerHTML = nav + progresoHTML(laguna, r) + selectorTablaHTML(laguna) + `
+  // La gráfica de crecimiento va primero: es lo que se ve al elegir la laguna.
+  cont.innerHTML = graficaCrecimientoHTML(laguna, r.diaCultivo) + nav + progresoHTML(laguna, r) + selectorTablaHTML(laguna) + `
     <div class="ration-grid">
       <div class="ration-card destacado">
         <div class="valor" data-count="${r.kgDia.toFixed(1)}" data-dec="1" data-suf=" kg">${r.kgDia.toFixed(1)} kg</div>
@@ -601,6 +605,7 @@ function renderRacion() {
     ${seccionBiometriasHTML(laguna, r)}
     ${programacionHTML(laguna, r)}
   `;
+  dibujarGrafica(); // con el ancho real de la pantalla
   aplicarAnimRacion(animarRacion);
   animarRacion = false;
 }
@@ -691,137 +696,260 @@ function mgSmooth(pts) {
   return d;
 }
 
-function miniGraficaHTML(laguna, r) {
-  const bios = (Array.isArray(laguna.biometrias) ? laguna.biometrias : [])
+// ============== GRÁFICA DE CRECIMIENTO (arriba de la ración) ==============
+// Dos paneles que comparten el eje de días: PESO arriba (real vs esperado, con
+// rango ±5 %) y SOBREVIVENCIA abajo (real vs teórica, con su propia escala).
+// Se dibuja con el ancho real de la pantalla para que el texto no se achique
+// en el celular, y al tocar un punto muestra sus datos.
+const GC_LIMA = '#84cc16';
+const GC_CIAN = '#22d3ee';
+let graficaDatos = null; // lo que dibujarGrafica() necesita de la laguna en pantalla
+
+function biosConPeso(laguna) {
+  return (Array.isArray(laguna.biometrias) ? laguna.biometrias : [])
     .filter((b) => (Number(b.peso) || 0) > 0)
     .slice()
     .sort((a, b) => a.dia - b.dia);
+}
+const tieneSurv = (b) => b.sobrevivencia != null && b.sobrevivencia !== '' && !isNaN(Number(b.sobrevivencia));
+const signo = (n, dec = 0) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(dec)}`;
 
-  if (!bios.length) {
-    return `
-      <div class="mg-wrap">
-        <p class="mg-nota">📉 Aún no hay biometrías registradas. Agrega abajo tus mediciones (por fecha) y se irá dibujando la curva real de tu cultivo.</p>
-        ${formBiometriaHTML()}
-      </div>`;
-  }
+function graficaCrecimientoHTML(laguna, diaMarca) {
+  const bios = biosConPeso(laguna);
+  graficaDatos = { laguna, bios, diaMarca, esHoy: diaVista === null };
 
-  const dias = Number(laguna.diasProyectados) || 0;
-  const maxDia = Math.max(dias, bios[bios.length - 1].dia, 2);
-  const ultDiaMed = bios[bios.length - 1].dia;
-  const stepEsp = Math.max(1, Math.round(ultDiaMed / 12));
-  // pesoMax considera tanto lo real como la curva esperada en el rango medido.
-  let pesoMax = Math.max.apply(null, bios.map((b) => Number(b.peso) || 0)) || 1;
-  for (let d = 1; d <= ultDiaMed; d += stepEsp) pesoMax = Math.max(pesoMax, FeedingEngine.pesoTeoricoG(d, laguna));
-  pesoMax = Math.max(pesoMax, FeedingEngine.pesoTeoricoG(ultDiaMed, laguna)) * 1.12;
-
-  const W = 680, H = 300, mL = 50, mR = 52, mT = 26, mB = 46;
-  const pW = W - mL - mR, pH = H - mT - mB;
-  const X = (d) => mL + ((d - 1) / (maxDia - 1)) * pW;
-  const Yp = (g) => mT + pH - (Math.max(0, g) / pesoMax) * pH;
-  const Ys = (p) => mT + pH - (Math.max(0, Math.min(100, p)) / 100) * pH;
-
-  // Rejilla y etiquetas semanales de referencia.
-  const semanas = Math.floor(maxDia / 7);
-  const paso = semanas > 8 ? 2 : 1;
-  let grid = '', xlabels = '';
-  for (let w = 0; w * 7 <= maxDia; w++) {
-    const d = w === 0 ? 1 : w * 7;
-    if (d > maxDia) break;
-    const xx = X(d).toFixed(1);
-    grid += `<line class="mg-grid" x1="${xx}" y1="${mT}" x2="${xx}" y2="${mT + pH}"/>`;
-    if (w === 0 || w % paso === 0) {
-      xlabels += `<text class="mg-txt" x="${xx}" y="${mT + pH + 16}" text-anchor="middle">${w === 0 ? 'D1' : 'S' + w}</text>`;
+  let kpis = '';
+  if (bios.length) {
+    const u = bios[bios.length - 1];
+    const esp = FeedingEngine.pesoTeoricoG(u.dia, laguna);
+    const dev = esp > 0 ? ((Number(u.peso) - esp) / esp) * 100 : 0;
+    const clase = dev < -10 ? 'bad' : (dev < -5 ? 'warn' : 'ok');
+    const hace = diaMarca - u.dia;
+    const cuando = hace <= 0 ? 'hoy' : (hace === 1 ? 'ayer' : `hace ${hace} días`);
+    kpis += `<div class="gc-kpi"><span class="gc-kpi-l">Último peso</span><b>${Number(u.peso).toFixed(2)} g</b><small>Día ${u.dia} · ${cuando}</small></div>`;
+    kpis += `<div class="gc-kpi"><span class="gc-kpi-l">vs esperado</span><b class="gc-${clase}">${signo(dev)}%</b><small>${esp.toFixed(2)} g esperado</small></div>`;
+    if (bios.length >= 2) {
+      const a = bios[bios.length - 2];
+      const dd = u.dia - a.dia;
+      if (dd > 0) {
+        const real = ((Number(u.peso) - Number(a.peso)) / dd) * 7;
+        const espSem = ((esp - FeedingEngine.pesoTeoricoG(a.dia, laguna)) / dd) * 7;
+        const claseC = real < espSem * 0.9 ? 'warn' : 'ok';
+        kpis += `<div class="gc-kpi"><span class="gc-kpi-l">Crecimiento</span><b class="gc-${claseC}">${signo(real, 2)} g/sem</b><small>esperado ${signo(espSem, 2)} g/sem</small></div>`;
+      }
+    }
+    const ultS = bios.slice().reverse().find(tieneSurv);
+    if (ultS) {
+      const sT = FeedingEngine.supervivenciaTeorica(ultS.dia, laguna) * 100;
+      const dS = Number(ultS.sobrevivencia) - sT;
+      const claseS = dS < -10 ? 'bad' : (dS < -4 ? 'warn' : 'ok');
+      kpis += `<div class="gc-kpi"><span class="gc-kpi-l">Sobrevivencia</span><b class="gc-${claseS}">${Number(ultS.sobrevivencia).toFixed(0)}%</b><small>teórica ${sT.toFixed(0)}%</small></div>`;
     }
   }
 
-  // Línea + puntos del PESO real (verde).
-  const puntosPeso = bios.map((b) => `${X(b.dia).toFixed(1)},${Yp(Number(b.peso)).toFixed(1)}`).join(' ');
-  let dotsPeso = '';
-  bios.forEach((b) => {
-    const xx = X(b.dia).toFixed(1), yy = Yp(Number(b.peso)).toFixed(1);
-    dotsPeso += `<circle cx="${xx}" cy="${yy}" r="4.2" fill="#65a30d" stroke="#fff" stroke-width="1.5"><title>Día ${b.dia}${b.fecha ? ' · ' + b.fecha : ''}: ${Number(b.peso).toFixed(2)} g</title></circle>`;
-    dotsPeso += `<text class="mg-txt mg-txt-b" x="${xx}" y="${(Number(yy) - 8).toFixed(1)}" text-anchor="middle" fill="#4d7c0f">${Number(b.peso).toFixed(1)}</text>`;
-  });
+  return `
+    <section class="gc" aria-label="Crecimiento de la laguna">
+      <div class="gc-head">
+        <h3>📈 Crecimiento</h3>
+        <div class="mg-leyenda gc-leyenda">
+          <span class="mg-item"><span class="mg-punto" style="background:${GC_LIMA}"></span>Peso real</span>
+          <span class="mg-item"><span class="gc-guion"></span>Peso esperado (±5%)</span>
+          ${bios.some(tieneSurv) ? `<span class="mg-item"><span class="mg-punto" style="background:${GC_CIAN}"></span>Sobrevivencia</span>` : ''}
+        </div>
+      </div>
+      ${kpis ? `<div class="gc-kpis">${kpis}</div>` : '<p class="gc-vacio">Aún no hay biometrías: la línea punteada es el peso esperado. Registra la primera medición abajo, en <strong>📏 Biometrías</strong>.</p>'}
+      <div class="gc-lienzo" id="gcLienzo"><div class="gc-tip" id="gcTip" hidden></div></div>
+    </section>`;
+}
 
-  // Línea + puntos de la SOBREVIVENCIA real (cian). Solo los que la tengan.
-  const biosSurv = bios.filter((b) => b.sobrevivencia != null && b.sobrevivencia !== '' && !isNaN(Number(b.sobrevivencia)));
-  const puntosSurv = biosSurv.map((b) => `${X(b.dia).toFixed(1)},${Ys(Number(b.sobrevivencia)).toFixed(1)}`).join(' ');
-  let dotsSurv = '';
-  biosSurv.forEach((b) => {
-    const xx = X(b.dia).toFixed(1), yy = Ys(Number(b.sobrevivencia)).toFixed(1);
-    dotsSurv += `<circle cx="${xx}" cy="${yy}" r="4.2" fill="#0891b2" stroke="#fff" stroke-width="1.5"><title>Día ${b.dia}${b.fecha ? ' · ' + b.fecha : ''}: ${Number(b.sobrevivencia).toFixed(1)} %</title></circle>`;
-    dotsSurv += `<text class="mg-txt" x="${xx}" y="${(Number(yy) + 15).toFixed(1)}" text-anchor="middle" fill="#0e7490">${Number(b.sobrevivencia).toFixed(0)}%</text>`;
-  });
+// Escala "bonita" para el eje: 0, 2, 4, 6… o 0, 5, 10… según el máximo.
+function gcPaso(max, nMax = 5) {
+  const crudo = max / nMax;
+  const pot = Math.pow(10, Math.floor(Math.log10(crudo)));
+  const n = crudo / pot;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * pot;
+}
 
-  const ejes = `
-    <text class="mg-txt" x="${mL - 6}" y="${mT + 4}" text-anchor="end">${pesoMax.toFixed(0)}g</text>
-    <text class="mg-txt" x="${mL - 6}" y="${mT + pH}" text-anchor="end">0g</text>
-    <text class="mg-txt" x="${W - mR + 6}" y="${mT + 4}" text-anchor="start">100%</text>
-    <text class="mg-txt" x="${W - mR + 6}" y="${mT + pH / 2}" text-anchor="start">50%</text>
-    <text class="mg-txt" x="${W - mR + 6}" y="${mT + pH}" text-anchor="start">0%</text>`;
+function dibujarGrafica() {
+  const lienzo = document.getElementById('gcLienzo');
+  if (!lienzo || !graficaDatos) return;
+  const { laguna, bios, diaMarca, esHoy } = graficaDatos;
+  const W = Math.max(280, Math.round(lienzo.clientWidth));
+  const chico = W < 520;
+  const diasProy = Number(laguna.diasProyectados) || 0;
+  const ultDia = bios.length ? bios[bios.length - 1].dia : 1;
+  // Se enfoca en lo medido + 2 semanas hacia adelante (sin el resto vacío del ciclo).
+  const dFin = Math.max(28, Math.min(Math.max(diasProy, ultDia, diaMarca), Math.max(ultDia, diaMarca) + 14));
+  const conSurv = bios.some(tieneSurv);
 
-  // Curvas suaves (bézier) para el look premium.
-  const ptsPeso = bios.map((b) => [X(b.dia), Yp(Number(b.peso))]);
-  const ptsSurv = biosSurv.map((b) => [X(b.dia), Ys(Number(b.sobrevivencia))]);
-  const dPeso = mgSmooth(ptsPeso);
-  const dSurv = mgSmooth(ptsSurv);
+  const mL = 40, mR = 14, mT = 30;
+  const hP = chico ? 150 : 230;          // panel de peso
+  const gap = chico ? 26 : 30;           // espacio entre paneles
+  const hS = conSurv ? (chico ? 60 : 90) : 0;
+  const mB = 26;
+  const H = mT + hP + (conSurv ? gap + hS : 0) + mB;
+  const pW = W - mL - mR;
+  const X = (d) => mL + ((d - 1) / Math.max(1, dFin - 1)) * pW;
 
-  // Curva ESPERADA (peso teórico) sobre el rango medido, para comparar.
-  const ptsEsp = [];
-  for (let d = 1; d <= ultDiaMed; d += stepEsp) ptsEsp.push([X(d), Yp(FeedingEngine.pesoTeoricoG(d, laguna))]);
-  if (!ptsEsp.length || Math.abs(ptsEsp[ptsEsp.length - 1][0] - X(ultDiaMed)) > 0.5) {
-    ptsEsp.push([X(ultDiaMed), Yp(FeedingEngine.pesoTeoricoG(ultDiaMed, laguna))]);
+  // ---- Escala del peso ----
+  const esp = (d) => FeedingEngine.pesoTeoricoG(d, laguna);
+  let maxP = Math.max(esp(dFin) * 1.05, ...bios.map((b) => Number(b.peso)));
+  const pasoP = gcPaso(maxP * 1.08, chico ? 4 : 5);
+  maxP = Math.ceil((maxP * 1.08) / pasoP) * pasoP;
+  const yP0 = mT + hP;
+  const YP = (g) => yP0 - (Math.max(0, g) / maxP) * hP;
+
+  // ---- Escala de la sobrevivencia (propia, para que no quede aplastada) ----
+  const yS1 = yP0 + gap, yS0 = yS1 + hS;
+  let minS = 0;
+  if (conSurv) {
+    const vals = bios.filter(tieneSurv).map((b) => Number(b.sobrevivencia));
+    for (let d = 1; d <= dFin; d += 7) vals.push(FeedingEngine.supervivenciaTeorica(d, laguna) * 100);
+    minS = Math.max(0, Math.floor((Math.min(...vals) - 4) / 10) * 10);
   }
-  const dEsp = mgSmooth(ptsEsp);
+  const YS = (p) => yS0 - ((Math.min(100, Math.max(minS, p)) - minS) / (100 - minS || 1)) * hS;
 
-  // Relleno degradado bajo la curva de peso real.
-  const areaPeso = (ptsPeso.length > 1)
-    ? `${dPeso} L${ptsPeso[ptsPeso.length - 1][0].toFixed(1)},${(mT + pH).toFixed(1)} L${ptsPeso[0][0].toFixed(1)},${(mT + pH).toFixed(1)} Z`
-    : '';
+  let s = '';
+  // Rejilla horizontal + eje del peso
+  for (let g = 0; g <= maxP + 1e-9; g += pasoP) {
+    const y = YP(g).toFixed(1);
+    s += `<line class="gc-rej" x1="${mL}" y1="${y}" x2="${W - mR}" y2="${y}"/>`;
+    s += `<text class="gc-eje" x="${mL - 7}" y="${(+y + 4).toFixed(1)}" text-anchor="end">${+g.toFixed(1)}</text>`;
+  }
+  s += `<text class="gc-eje gc-eje-t" x="2" y="${mT - 14}" text-anchor="start">g</text>`;
 
-  const defs = `<defs>
-      <linearGradient id="mgGrad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#84cc16" stop-opacity="0.38"/>
-        <stop offset="1" stop-color="#84cc16" stop-opacity="0"/>
-      </linearGradient>
-      <filter id="mgGlow" x="-20%" y="-20%" width="140%" height="140%">
-        <feGaussianBlur stdDeviation="2.1" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-      </filter>
-    </defs>`;
-  const lineaEsp = (ptsEsp.length > 1) ? `<path d="${dEsp}" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="5 5" opacity="0.8"/>` : '';
-  const areaFill = areaPeso ? `<path d="${areaPeso}" fill="url(#mgGrad)"/>` : '';
-  const lineaPeso = (ptsPeso.length > 1) ? `<path d="${dPeso}" fill="none" stroke="#84cc16" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" filter="url(#mgGlow)"/>` : '';
-  const lineaSurv = (ptsSurv.length > 1) ? `<path d="${dSurv}" fill="none" stroke="#22d3ee" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" filter="url(#mgGlow)"/>` : '';
+  // Semanas en el eje X (con salto si no caben)
+  const pxSem = (7 / Math.max(1, dFin - 1)) * pW;
+  const saltoSem = Math.max(1, Math.ceil(30 / pxSem));
+  const yBase = conSurv ? yS0 : yP0;
+  for (let w = 0; w * 7 <= dFin; w += saltoSem) {
+    const d = w === 0 ? 1 : w * 7;
+    const x = X(d).toFixed(1);
+    s += `<line class="gc-rej gc-rej-v" x1="${x}" y1="${mT}" x2="${x}" y2="${yBase}"/>`;
+    s += `<text class="gc-eje" x="${x}" y="${yBase + 18}" text-anchor="middle">${w === 0 ? 'D1' : 'S' + w}</text>`;
+  }
 
-  // Lista de biometrías registradas con botón para borrar cada una.
+  // Peso esperado: banda ±5 % y línea punteada
+  const ptsE = [], banda1 = [], banda2 = [];
+  const pasoD = Math.max(1, Math.round(dFin / 60));
+  for (let d = 1; d <= dFin; d += pasoD) { const e = esp(d); ptsE.push([X(d), YP(e)]); banda1.push([X(d), YP(e * 1.05)]); banda2.push([X(d), YP(e * 0.95)]); }
+  if (ptsE[ptsE.length - 1][0] < X(dFin) - 0.5) { const e = esp(dFin); ptsE.push([X(dFin), YP(e)]); banda1.push([X(dFin), YP(e * 1.05)]); banda2.push([X(dFin), YP(e * 0.95)]); }
+  const pl = (pts) => pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' L');
+  s += `<path class="gc-banda" d="M${pl(banda1)} L${pl(banda2.slice().reverse())} Z"/>`;
+  s += `<path class="gc-esp" d="M${pl(ptsE)}"/>`;
+
+  // Peso real: área + línea + puntos + etiquetas (sin encimarse)
+  const ptsR = bios.map((b) => [X(b.dia), YP(Number(b.peso))]);
+  if (ptsR.length > 1) {
+    const dR = mgSmooth(ptsR);
+    s += `<path d="${dR} L${ptsR[ptsR.length - 1][0].toFixed(1)},${yP0} L${ptsR[0][0].toFixed(1)},${yP0} Z" fill="url(#gcGrad)"/>`;
+    s += `<path d="${dR}" class="gc-linea" stroke="${GC_LIMA}"/>`;
+  }
+  let ultEtq = -1e9;
+  bios.forEach((b, i) => {
+    const [x, y] = ptsR[i];
+    s += `<circle class="gc-punto" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i === bios.length - 1 ? 5.5 : 4.2}" fill="${GC_LIMA}"/>`;
+    const ultimo = i === bios.length - 1;
+    const sigX = i < bios.length - 1 ? ptsR[i + 1][0] : 1e9;
+    if (ultimo || (x - ultEtq >= 34 && sigX - x >= 22)) {
+      s += `<text class="gc-etq${ultimo ? ' gc-etq-ult' : ''}" x="${x.toFixed(1)}" y="${(y - 10).toFixed(1)}" text-anchor="middle">${Number(b.peso).toFixed(1)}</text>`;
+      ultEtq = x;
+    }
+  });
+
+  // Panel de sobrevivencia
+  if (conSurv) {
+    const bS = bios.filter(tieneSurv);
+    s += `<text class="gc-eje gc-eje-t" x="2" y="${yS1 - 12}" text-anchor="start">%</text>`;
+    [100, Math.round((100 + minS) / 2), minS].forEach((p) => {
+      const y = YS(p).toFixed(1);
+      s += `<line class="gc-rej" x1="${mL}" y1="${y}" x2="${W - mR}" y2="${y}"/>`;
+      s += `<text class="gc-eje" x="${mL - 7}" y="${(+y + 4).toFixed(1)}" text-anchor="end">${p}</text>`;
+    });
+    const ptsT = [];
+    for (let d = 1; d <= dFin; d += pasoD) ptsT.push([X(d), YS(FeedingEngine.supervivenciaTeorica(d, laguna) * 100)]);
+    s += `<path class="gc-esp" d="M${pl(ptsT)}"/>`;
+    const ptsS = bS.map((b) => [X(b.dia), YS(Number(b.sobrevivencia))]);
+    if (ptsS.length > 1) s += `<path d="${mgSmooth(ptsS)}" class="gc-linea" stroke="${GC_CIAN}"/>`;
+    let ultS = -1e9;
+    bS.forEach((b, i) => {
+      const [x, y] = ptsS[i];
+      s += `<circle class="gc-punto" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.8" fill="${GC_CIAN}"/>`;
+      if (i === bS.length - 1 || x - ultS >= 34) {
+        s += `<text class="gc-etq gc-etq-s" x="${x.toFixed(1)}" y="${(y - 8).toFixed(1)}" text-anchor="middle">${Number(b.sobrevivencia).toFixed(0)}%</text>`;
+        ultS = x;
+      }
+    });
+  }
+
+  // Marca de HOY (o del día que se está viendo)
+  if (diaMarca >= 1 && diaMarca <= dFin) {
+    const x = X(diaMarca);
+    const txt = esHoy ? `Hoy · D${diaMarca}` : `Día ${diaMarca}`;
+    const anchoTxt = txt.length * 6.4 + 14;
+    const xTxt = Math.min(W - mR - anchoTxt / 2, Math.max(mL + anchoTxt / 2, x));
+    s += `<line class="gc-hoy" x1="${x.toFixed(1)}" y1="${mT - 4}" x2="${x.toFixed(1)}" y2="${yBase}"/>`;
+    s += `<rect class="gc-hoy-pill" x="${(xTxt - anchoTxt / 2).toFixed(1)}" y="${mT - 26}" width="${anchoTxt.toFixed(1)}" height="18" rx="9"/>`;
+    s += `<text class="gc-hoy-txt" x="${xTxt.toFixed(1)}" y="${mT - 13}" text-anchor="middle">${txt}</text>`;
+  }
+
+  // Línea guía del toque (se mueve con el dedo / mouse)
+  s += `<line class="gc-guia" id="gcGuia" x1="0" y1="${mT}" x2="0" y2="${yBase}" visibility="hidden"/>`;
+
+  const defs = `<defs><linearGradient id="gcGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${GC_LIMA}" stop-opacity="0.30"/><stop offset="1" stop-color="${GC_LIMA}" stop-opacity="0"/></linearGradient></defs>`;
+  const tip = document.getElementById('gcTip');
+  lienzo.querySelectorAll('svg').forEach((n) => n.remove());
+  lienzo.insertAdjacentHTML('afterbegin', `<svg class="gc-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Peso real contra esperado${conSurv ? ' y sobrevivencia' : ''} por día de cultivo">${defs}${s}</svg>`);
+
+  // Tocar / pasar el mouse: muestra la medición más cercana.
+  const svg = lienzo.querySelector('svg');
+  const guia = svg.querySelector('#gcGuia');
+  const mostrar = (ev) => {
+    if (!bios.length) return;
+    const rect = svg.getBoundingClientRect();
+    const px = ev.clientX - rect.left;
+    let iMin = 0;
+    bios.forEach((b, i) => { if (Math.abs(ptsR[i][0] - px) < Math.abs(ptsR[iMin][0] - px)) iMin = i; });
+    const b = bios[iMin];
+    const x = ptsR[iMin][0];
+    if (Math.abs(x - px) > 40) { ocultar(); return; }
+    const e = esp(b.dia);
+    const dev = e > 0 ? ((Number(b.peso) - e) / e) * 100 : 0;
+    const clase = dev < -10 ? 'bad' : (dev < -5 ? 'warn' : 'ok');
+    const surv = tieneSurv(b) ? `<div>Sobrevivencia <b>${Number(b.sobrevivencia).toFixed(1)}%</b> <span>(teórica ${(FeedingEngine.supervivenciaTeorica(b.dia, laguna) * 100).toFixed(0)}%)</span></div>` : '';
+    tip.innerHTML = `<div class="gc-tip-h">Día ${b.dia}${b.fecha ? ' · ' + b.fecha : ''}</div><div>Peso <b>${Number(b.peso).toFixed(2)} g</b> <span>esperado ${e.toFixed(2)} g</span> <b class="gc-${clase}">${signo(dev)}%</b></div>${surv}`;
+    tip.hidden = false;
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(W - tw - 4, Math.max(4, x - tw / 2))}px`;
+    tip.style.top = `${Math.max(0, ptsR[iMin][1] - tip.offsetHeight - 16)}px`;
+    guia.setAttribute('x1', x); guia.setAttribute('x2', x); guia.setAttribute('visibility', 'visible');
+  };
+  const ocultar = () => { tip.hidden = true; guia.setAttribute('visibility', 'hidden'); };
+  svg.addEventListener('pointermove', mostrar);
+  svg.addEventListener('pointerdown', mostrar);
+  svg.addEventListener('pointerleave', ocultar);
+}
+
+// Redibujar al cambiar el ancho de la pantalla (girar el celular, etc.).
+let gcTimer = null;
+window.addEventListener('resize', () => { clearTimeout(gcTimer); gcTimer = setTimeout(dibujarGrafica, 150); });
+
+// Parte de abajo: formulario para agregar biometrías y lista de mediciones.
+function biometriasHTML(laguna) {
+  const bios = biosConPeso(laguna);
   const lista = bios.map((b) => {
     const sem = Math.max(1, Math.round(b.dia / 7));
-    const surv = (b.sobrevivencia != null && b.sobrevivencia !== '') ? ` · ${Number(b.sobrevivencia).toFixed(0)}% sobrev.` : '';
+    const surv = tieneSurv(b) ? ` · ${Number(b.sobrevivencia).toFixed(0)}% sobrev.` : '';
     return `<div class="mg-fila">
       <span><strong>Sem ${sem}</strong> · Día ${b.dia}${b.fecha ? ' · ' + b.fecha : ''} — ${Number(b.peso).toFixed(2)} g${surv}</span>
       <button type="button" class="mg-del" title="Borrar esta biometría" onclick="eliminarBiometria(${b.dia})">✕</button>
     </div>`;
   }).join('');
-
   return `
     <div class="mg-wrap">
-      <div class="mg-leyenda">
-        <span class="mg-item"><span class="mg-punto" style="background:#84cc16"></span>Peso real (g)</span>
-        <span class="mg-item"><span class="mg-punto" style="background:#22d3ee"></span>Sobrevivencia real (%)</span>
-        <span class="mg-item"><span class="mg-punto" style="background:#94a3b8"></span>Peso esperado</span>
-      </div>
-      <svg class="mini-grafica" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución real de peso y sobrevivencia">
-        ${defs}
-        ${grid}
-        <line class="mg-axis" x1="${mL}" y1="${mT + pH}" x2="${W - mR}" y2="${mT + pH}"/>
-        ${lineaEsp}${areaFill}${lineaPeso}${lineaSurv}
-        ${dotsPeso}${dotsSurv}
-        ${ejes}${xlabels}
-      </svg>
-      <p class="mg-nota">Evolución real según tus biometrías registradas (${bios.length}). Cada punto es una medición que guardaste.</p>
       ${formBiometriaHTML()}
-      <button type="button" id="btnVerBiometrias" class="btn btn--neutro btn--sm mg-verlista" onclick="toggleListaBiometrias()">${listaBiometriasAbierta ? '▲ Ocultar mediciones' : '📋 Ver mediciones'} (${bios.length})</button>
-      <div class="mg-lista"${listaBiometriasAbierta ? '' : ' hidden'}>${lista}</div>
+      ${bios.length ? `<button type="button" id="btnVerBiometrias" class="btn btn--neutro btn--sm mg-verlista" onclick="toggleListaBiometrias()">${listaBiometriasAbierta ? '▲ Ocultar mediciones' : '📋 Ver mediciones'} (${bios.length})</button>
+      <div class="mg-lista"${listaBiometriasAbierta ? '' : ' hidden'}>${lista}</div>` : ''}
     </div>`;
 }
 
@@ -925,8 +1053,8 @@ function bloqueRacionReal(rr, suf = 'HOY') {
 // aunque la laguna todavía no tenga peso real, para poder registrar la primera.
 function seccionBiometriasHTML(laguna, r) {
   return `
-    <h3 style="margin:1.6rem 0 0.8rem; font-size:1rem; color:var(--texto);">📈 Biometrías reales (peso y sobrevivencia)</h3>
-    ${miniGraficaHTML(laguna, r)}
+    <h3 style="margin:1.6rem 0 0.8rem; font-size:1rem; color:var(--texto);">📏 Biometrías: agregar y ver mediciones</h3>
+    ${biometriasHTML(laguna)}
   `;
 }
 
