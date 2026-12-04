@@ -1,5 +1,5 @@
 /* Service Worker — caché del app shell para uso offline e instalación PWA. */
-const CACHE = 'gmsb-racion-v40';
+const CACHE = 'gmsb-racion-v41';
 const ASSETS = [
   './',
   './index.html',

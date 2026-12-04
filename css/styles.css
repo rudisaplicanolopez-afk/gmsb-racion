@@ -902,3 +902,14 @@ body::before {
 .gc-tip-h { font-weight: 700; }
 .gc-tip span { color: var(--texto-suave); }
 @media (max-width: 480px) { .gc { padding: .7rem .55rem .45rem; } .gc-head { margin-bottom: .5rem; } .gc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; margin-bottom: .4rem; } .gc-kpi { padding: .4rem .55rem; } .gc-kpi b { font-size: 1.02rem; } .gc-kpi small { font-size: .7rem; } .gc-tip { white-space: normal; max-width: 240px; } }
+
+/* ---------- Barra de consumo con 105–115 % ---------- */
+.consumo-pill.sobre { color: var(--verde-600); }
+[data-theme="dark"] .consumo-pill.sobre { color: #a3e635; }
+.consumo-pill.sobre:hover { background: rgba(132, 204, 22, 0.15); }
+.consumo-pill.sobre.activo { background: linear-gradient(135deg, #a3e635, #65a30d); color: #1a2e05; box-shadow: 0 3px 10px rgba(132, 204, 22, 0.45); }
+/* Celular: 8 botones no caben en una fila; van en 2 filas de 4. */
+@media (max-width: 560px) {
+  .consumo-pills--8 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-radius: 18px; gap: .3rem; }
+  .consumo-pills--8 .consumo-pill { font-size: .88rem; padding: .5rem .2rem; }
+}

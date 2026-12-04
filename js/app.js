@@ -997,15 +997,16 @@ window.eliminarBiometria = eliminarBiometria;
 
 function bloqueRacionReal(rr, suf = 'HOY') {
   const pct = rr.consumoPct;
-  const pills = [100, 75, 50, 25, 0].map((p) =>
-    `<button type="button" class="consumo-pill${pct === p ? ' activo' : ''}" onclick="cambiarConsumo(${p})">${p}%</button>`
+  // 105–115 % = alimentar por encima de la ración (se marcan aparte).
+  const pills = [115, 110, 105, 100, 75, 50, 25, 0].map((p) =>
+    `<button type="button" class="consumo-pill${p > 100 ? ' sobre' : ''}${pct === p ? ' activo' : ''}" onclick="cambiarConsumo(${p})">${p}%</button>`
   ).join('');
   const etiquetaConsumo = pct === 100 ? '' : ` · al ${pct}%`;
   return `
     <h3 style="margin:1.6rem 0 0.8rem; font-size:1rem; color:var(--texto);">📏 Ración REAL (según peso medido)</h3>
     <div class="consumo-selector">
       <div class="consumo-label">🔺 Consumo (triángulo de arrastre):</div>
-      <div class="consumo-pills">${pills}</div>
+      <div class="consumo-pills consumo-pills--8">${pills}</div>
     </div>
     <div class="ration-grid">
       <div class="ration-card destacado destacado-real">
